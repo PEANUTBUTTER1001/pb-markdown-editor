@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('pbEditor', {
   /**
    * 마크다운 파일을 읽는다.
    * @param {string} filePath
-   * @returns {Promise<string>} 파일 내용
+   * @returns {Promise<{content: string, version: string, format: {eol: string, hasBom: boolean}}>}
    */
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
 
@@ -15,10 +15,17 @@ contextBridge.exposeInMainWorld('pbEditor', {
    * filePath 가 없으면 메인 프로세스가 저장 대화상자를 띄운다.
    * @param {string} content
    * @param {string|null} filePath
-   * @returns {Promise<{saved: boolean, filePath?: string}>}
+   * @param {{version?: string, format?: {eol: string, hasBom: boolean}}} source
+   *   마지막으로 읽거나 저장한 디스크 내용의 버전과 원본 형식
+   * @returns {Promise<{saved: boolean, filePath?: string, version?: string}>}
    */
-  saveFile: (content, filePath) =>
-    ipcRenderer.invoke('file:save', { content, filePath: filePath || null }),
+  saveFile: (content, filePath, { version, format } = {}) =>
+    ipcRenderer.invoke('file:save', {
+      content,
+      filePath: filePath || null,
+      expectedVersion: version,
+      format
+    }),
 
   /**
    * 드래그 앤 드롭된 File 객체의 실제 경로를 얻는다.
