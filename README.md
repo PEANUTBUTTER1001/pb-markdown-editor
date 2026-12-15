@@ -4,7 +4,7 @@
 
 PB Markdown Editor는 Windows에서 마크다운 파일을 작성하고 읽는 데스크톱 앱입니다. 한 창에서 여러 문서를 열고, 원문과 미리보기를 나란히 보거나 필요한 화면만 띄울 수 있어요.
 
-![버전 1.2.0](readme-assets/version.png) ![Windows 지원](readme-assets/platform.png)
+![버전 1.2.1](readme-assets/version.png) ![Windows 지원](readme-assets/platform.png)
 
 ## 앱 화면
 
@@ -30,7 +30,7 @@ PB Markdown Editor는 Windows에서 마크다운 파일을 작성하고 읽는 �
 
 Windows용 앱입니다. 기존 파일은 UTF-8로 인코딩된 `.md`, `.markdown` 형식을 지원하며, 다른 인코딩의 파일은 원본 손상을 막기 위해 열지 않습니다. **탐색기에서 `.md` 파일을 더블클릭해 여는 기능은 설치형에서 파일 연결을 설정한 경우에 사용할 수 있어요.**
 
-1. **앱을 실행하세요.** 설치 파일(`PB Markdown Editor Setup 1.2.0.exe`)이 있으면 실행해 설치하세요. 무설치 파일(`PB Markdown Editor 1.2.0.exe`)은 바로 실행할 수 있어요. 실행 파일이 없다면 소스에서 시작하세요.
+1. **앱을 실행하세요.** 설치 파일(`PB Markdown Editor Setup 1.2.1.exe`)이 있으면 실행해 설치하세요. 무설치 파일(`PB Markdown Editor 1.2.1.exe`)은 바로 실행할 수 있어요. 실행 파일이 없다면 소스에서 시작하세요.
 
    <details>
    <summary>소스에서 바로 실행하기</summary>
