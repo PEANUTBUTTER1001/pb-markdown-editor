@@ -111,6 +111,16 @@ class LayoutManager {
     }
   }
 
+  /** 저장된 레이아웃과 뷰 모드를 적용한다. 알 수 없는 값은 무시한다. */
+  restore({ layout, viewMode } = {}) {
+    const index = this.layoutModes.indexOf(layout);
+    if (index !== -1) {
+      this.layoutIndex = index;
+      this.applyLayout();
+    }
+    this.setViewMode(viewMode);
+  }
+
   getCurrentLayout() {
     return this.layoutModes[this.layoutIndex];
   }

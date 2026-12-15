@@ -88,8 +88,7 @@ class SplitterManager {
       }
     }
 
-    this.editorPane.style.flex = `0 0 ${editorPercentage}%`;
-    this.previewPane.style.flex = `0 0 ${previewPercentage}%`;
+    this.applyRatio(editorPercentage);
 
     // Update tooltip
     const p1 = Math.round(editorPercentage);
@@ -97,6 +96,24 @@ class SplitterManager {
     this.tooltip.textContent = `에디터: ${p1}% / 프리뷰: ${p2}%`;
     this.tooltip.style.left = e.clientX + 15 + 'px';
     this.tooltip.style.top = e.clientY + 15 + 'px';
+  }
+
+  applyRatio(editorPercentage) {
+    this.editorPane.style.flex = `0 0 ${editorPercentage}%`;
+    this.previewPane.style.flex = `0 0 ${100 - editorPercentage}%`;
+  }
+
+  /** @returns {number|null} 에디터 비율(%). 조절하지 않은 기본 50:50 이면 null */
+  getRatio() {
+    const basis = this.editorPane.style.flexBasis;
+    return this.editorPane.style.flexGrow === '0' && basis.endsWith('%') ? parseFloat(basis) : null;
+  }
+
+  /** 저장된 비율을 적용한다. 범위를 벗어난 값은 무시한다. */
+  restoreRatio(editorPercentage) {
+    if (typeof editorPercentage === 'number' && editorPercentage > 0 && editorPercentage < 100) {
+      this.applyRatio(editorPercentage);
+    }
   }
 
   onMouseUpOrBlur() {
