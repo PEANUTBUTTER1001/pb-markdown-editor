@@ -136,6 +136,8 @@ class TabManager {
       this.render();
     }
 
+    if (this.callbacks.onClose) this.callbacks.onClose();
+
     return true;
   }
 
@@ -190,6 +192,31 @@ class TabManager {
       isDirty: false,
       activate: true
     });
+  }
+
+  /**
+   * 마지막 세션의 탭을 한 번에 복원한다.
+   * @param {{filePath: string, content: string, scrollTop?: number, previewScrollTop?: number, isActive?: boolean}[]} files
+   */
+  restoreTabs(files) {
+    if (files.length === 0) return;
+
+    // 초기 빈 탭은 제거한다. 복원 중 사용자가 입력을 시작했다면 유지한다.
+    const [first] = this.tabs;
+    if (this.tabs.length === 1 && !first.filePath && !first.isDirty) {
+      this.tabs = [];
+      this.activeTabId = null;
+    }
+
+    let target = null;
+    for (const file of files) {
+      const tab = this.createTab({ filePath: file.filePath, content: file.content, activate: false });
+      tab.scrollTop = file.scrollTop || 0;
+      tab.previewScrollTop = file.previewScrollTop || 0;
+      if (file.isActive || !target) target = tab;
+    }
+
+    if (!this.activeTabId) this.activateTab(target.id);
   }
 
   /**

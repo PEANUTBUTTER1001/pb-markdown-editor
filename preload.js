@@ -43,11 +43,11 @@ contextBridge.exposeInMainWorld('pbEditor', {
   setDocumentState: (state) => ipcRenderer.send('window:set-state', state),
 
   /**
-   * 종료 확인 대화상자에서 "저장"을 선택했을 때의 저장 요청을 구독한다.
-   * @param {() => void} callback
+   * 확인 대화상자에서 "저장"을 선택했을 때의 저장 요청을 구독한다.
+   * @param {(tabId: string|null) => void} callback tabId 가 없으면 수정된 탭 전체가 대상이다
    */
   onRequestSave: (callback) => {
-    ipcRenderer.on('request-save', () => callback());
+    ipcRenderer.on('request-save', (_event, tabId) => callback(tabId));
   },
 
   /**
@@ -63,10 +63,11 @@ contextBridge.exposeInMainWorld('pbEditor', {
   showMessage: (options) => ipcRenderer.invoke('dialog:message', options),
 
   /**
-   * 현재 문서를 버려도 되는지 확인한다. 미저장 변경이 있으면 3지선다 대화상자가 뜬다.
+   * 탭을 닫아도 되는지 확인한다. 미저장 변경이 있으면 3지선다 대화상자가 뜬다.
+   * @param {string} tabId
    * @returns {Promise<boolean>} 진행해도 되면 true
    */
-  confirmDiscard: () => ipcRenderer.invoke('dialog:confirm-discard'),
+  confirmDiscard: (tabId) => ipcRenderer.invoke('dialog:confirm-discard', tabId),
 
   /**
    * 파일 감시를 요청한다.
