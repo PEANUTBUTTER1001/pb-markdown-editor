@@ -11,6 +11,11 @@ const TabManager = require('./ui/TabManager');
 // 기본 브라우저·메일 앱으로 여는 링크. 메인 프로세스가 화면 이동을 막고 대신 연다.
 const EXTERNAL_LINK = /^(?:https?|mailto):/i;
 
+/** IPC 오류에 붙는 내부 문구를 떼고 사용자에게 보여 줄 내용만 남긴다. */
+function getErrorDetail(err) {
+  return String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+}
+
 // 입력이 이 시간만큼 멈추면 미리보기를 갱신한다.
 const PREVIEW_DELAY_MS = 150;
 
@@ -26,6 +31,7 @@ class App {
     this.isDirty = false;
     this._statusTimer = null;
     this._previewTimer = null;
+    this._pendingSave = null; // 진행 중인 저장. 덮어쓰기 확인 창이 열려 있는 동안도 포함한다
 
     // DOM Elements
     this.inputArea = document.getElementById('markdown-input');
@@ -73,7 +79,7 @@ class App {
       onConfirmDiscard: (tab) => this.handleTabConfirmDiscard(tab),
       onClose: () => this.syncDocumentState(),
       onExternalReload: (tab) => this.handleTabExternalReload(tab),
-      onPromptReload: (tab, newContent) => this.handleTabPromptReload(tab, newContent)
+      onPromptReload: (tab, file) => this.handleTabPromptReload(tab, file)
     });
   }
 
@@ -133,7 +139,7 @@ class App {
     const results = await Promise.allSettled(
       savedTabs.map(async (tab) => ({
         ...tab,
-        content: await this.fileService.readFile(tab.filePath)
+        ...(await this.fileService.readFile(tab.filePath))
       }))
     );
     const files = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
@@ -141,7 +147,7 @@ class App {
 
     const failedCount = results.length - files.length;
     if (failedCount > 0) {
-      this.showStatusNotification(`이전에 열었던 파일 ${failedCount}개를 찾을 수 없어 제외했습니다.`, 6000);
+      this.showStatusNotification(`이전에 열었던 파일 ${failedCount}개를 열 수 없어 제외했습니다.`, 6000);
     }
   }
 
@@ -218,26 +224,29 @@ class App {
       this.inputArea.value = tab.content;
       this.updatePreview();
       this.editorMetrics.update();
+      this.isDirty = false;
       this.showStatusNotification('외부 변경사항이 자동 반영되었습니다.');
     }
+    this.syncDocumentState();
   }
 
-  async handleTabPromptReload(tab, newContent) {
+  async handleTabPromptReload(tab, file) {
     const fileName = tab.title || '문서';
     const confirmed = confirm(
       `[${fileName}] 파일이 외부(AI 에이전트 등)에서 수정되었습니다.\n디스크의 변경사항으로 새로고침하시겠습니까?\n(취소 시 현재 편집 중인 내용이 유지됩니다)`
     );
 
     if (confirmed) {
-      tab.content = newContent;
+      Object.assign(tab, file);
       tab.isDirty = false;
       this.tabManager.render();
       if (tab.id === this.tabManager.activeTabId) {
-        this.inputArea.value = newContent;
+        this.inputArea.value = tab.content;
         this.updatePreview();
         this.setDirty(false);
         this.editorMetrics.update();
       }
+      this.syncDocumentState();
       this.showStatusNotification('디스크 내용으로 새로고침되었습니다.');
     }
   }
@@ -374,8 +383,10 @@ class App {
     // 외부 파일 실시간 수정 이벤트 수신 (3초 디바운스 적용됨)
     window.pbEditor.onFileChanged(async (filePath) => {
       try {
-        const newContent = await this.fileService.readFile(filePath);
-        this.tabManager.handleExternalChange(filePath, newContent);
+        // 덮어쓰기 확인 창과 새로고침 질문이 겹치지 않도록 저장이 끝난 뒤 처리한다.
+        await Promise.allSettled([this._pendingSave]);
+        const file = await this.fileService.readFile(filePath);
+        this.tabManager.handleExternalChange(filePath, file);
       } catch (err) {
         console.error('Failed to reload externally modified file:', filePath, err);
       }
@@ -452,13 +463,18 @@ class App {
 
     try {
       const targetPath = forceDialog ? null : tab.filePath;
-      const result = await this.fileService.saveFile(tab.content, targetPath);
+      this._pendingSave = this.fileService.saveFile(tab.content, targetPath, {
+        version: tab.version,
+        format: tab.format
+      });
+      const result = await this._pendingSave;
 
       if (!result || !result.saved) {
         return false;
       }
 
       tab.filePath = result.filePath;
+      tab.version = result.version;
       tab.title = this.tabManager.extractFileName(result.filePath);
       tab.isDirty = false;
 
@@ -477,7 +493,7 @@ class App {
       window.pbEditor.showMessage({
         type: 'error',
         message: '저장에 실패했습니다.',
-        detail: String((err && err.message) || err)
+        detail: getErrorDetail(err)
       });
       return false;
     }
@@ -486,8 +502,8 @@ class App {
   /** @returns {Promise<boolean>} 열었으면 true */
   async handleFileOpen(filePath) {
     try {
-      const content = await this.fileService.readFile(filePath);
-      this.tabManager.openFile(filePath, content);
+      const file = await this.fileService.readFile(filePath);
+      this.tabManager.openFile(filePath, file);
       this.showStatusNotification(`[${this.tabManager.extractFileName(filePath)}] 파일을 열었습니다.`);
       return true;
     } catch (err) {
@@ -495,7 +511,7 @@ class App {
       window.pbEditor.showMessage({
         type: 'error',
         message: '파일을 열 수 없습니다.',
-        detail: String((err && err.message) || err)
+        detail: getErrorDetail(err)
       });
       return false;
     }

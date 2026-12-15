@@ -1,4 +1,5 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu, screen, shell } = require('electron');
+const crypto = require('crypto');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const fs = require('fs');
@@ -25,11 +26,10 @@ let isClosingConfirmed = false;
 
 // 렌더러가 준비되기 전에 도착한 열기 요청을 보관한다. (IPC 레이스 방지)
 let isRendererReady = false;
-let pendingOpenPath = null;
+let pendingOpenPaths = [];
 
 // 외부 파일 감시(fs.watch) 및 3초 디바운스 관리
 const activeWatchers = new Map(); // filePath -> { watcher, timer }
-const selfSavedTimestamps = new Map(); // filePath -> timestamp
 const FILE_DEBOUNCE_MS = 3000; // 사용자 요구사항: 수정이 멈춘 뒤 3초 대기
 
 function startWatchingFile(filePath) {
@@ -37,13 +37,8 @@ function startWatchingFile(filePath) {
   if (activeWatchers.has(filePath)) return;
 
   try {
+    // 자체 저장으로 생긴 이벤트도 전달된다. 실제 변경 여부는 렌더러가 내용 버전으로 판단한다.
     const watcher = fs.watch(filePath, () => {
-      // 자체 저장(file:save) 직후 1초 내 발생한 이벤트는 무시
-      const lastSaved = selfSavedTimestamps.get(filePath) || 0;
-      if (Date.now() - lastSaved < 1000) {
-        return;
-      }
-
       const entry = activeWatchers.get(filePath);
       if (!entry) return;
 
@@ -98,26 +93,67 @@ function isMarkdownPath(filePath) {
  * 실행 인자에서 열어야 할 마크다운 파일 경로를 찾는다.
  * Electron 옵션 플래그와 개발 모드의 '.' 인자를 제외하고, 실제 존재하는 파일만 채택한다.
  * @param {string[]} argv
- * @returns {string|null}
+ * @returns {string[]}
  */
-function extractMarkdownPath(argv) {
-  const candidates = (argv || [])
+function extractMarkdownPaths(argv) {
+  return (argv || [])
     .slice(1) // argv[0] 은 실행 파일 경로
-    .filter((arg) => typeof arg === 'string' && arg !== '.' && !arg.startsWith('-'));
-
-  for (const candidate of candidates) {
-    const resolved = path.resolve(candidate);
-    if (isMarkdownPath(resolved) && fs.existsSync(resolved)) {
-      return resolved;
-    }
-  }
-  return null;
+    .filter((arg) => typeof arg === 'string' && arg !== '.' && !arg.startsWith('-'))
+    .map((arg) => path.resolve(arg))
+    .filter((resolved) => isMarkdownPath(resolved) && fs.existsSync(resolved));
 }
 
-/** 파일을 읽는다. UTF-8 BOM 이 있으면 제거한다. */
+/** 파일 내용이 바뀌었는지 비교하기 위한 식별값 */
+function getVersion(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+/**
+ * 파일을 읽는다. 편집기는 줄바꿈을 \n 으로만 다루므로 통일해서 돌려주고,
+ * 저장할 때 되돌릴 수 있도록 원본 형식을 함께 알려준다.
+ * @returns {{content: string, version: string, format: {eol: string, hasBom: boolean}}}
+ */
 function readMarkdownFile(filePath) {
-  const content = fs.readFileSync(filePath, 'utf-8');
-  return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+  const buffer = fs.readFileSync(filePath);
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer);
+  } catch (err) {
+    // 깨진 글자로 열면 저장할 때 원본이 손상되므로 열지 않는다.
+    throw new Error('UTF-8 형식이 아닌 파일입니다. 원본 손상을 막기 위해 열지 않았습니다.\n다른 편집기에서 UTF-8로 저장한 뒤 다시 열어 주세요.');
+  }
+
+  const hasBom = text.startsWith('\ufeff');
+  // 줄바꿈이 섞여 있으면 더 많이 쓰인 쪽을 따른다.
+  const crlfCount = text.split('\r\n').length - 1;
+  const lfCount = text.split('\n').length - 1 - crlfCount;
+  return {
+    content: (hasBom ? text.slice(1) : text).replace(/\r\n?/g, '\n'),
+    version: getVersion(buffer),
+    format: { eol: crlfCount > lfCount ? '\r\n' : '\n', hasBom }
+  };
+}
+
+/**
+ * 마지막으로 읽거나 저장한 뒤 다른 프로그램이 파일을 바꿨으면 덮어쓸지 확인한다.
+ * @returns {Promise<boolean>} 저장해도 되면 true
+ */
+async function confirmOverwrite(filePath, expectedVersion, newData) {
+  if (!expectedVersion || !fs.existsSync(filePath)) return true;
+  const diskVersion = getVersion(fs.readFileSync(filePath));
+  if (diskVersion === expectedVersion || diskVersion === getVersion(newData)) return true;
+
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    buttons: ['덮어쓰기', '취소'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+    title: '외부에서 수정된 파일',
+    message: `[${path.basename(filePath)}] 파일이 다른 프로그램에서 수정되었습니다. 덮어쓰시겠습니까?`,
+    detail: '덮어쓰면 다른 프로그램에서 수정한 내용이 사라집니다.\n두 내용을 모두 남기려면 취소한 뒤 다른 이름으로 저장하세요.'
+  });
+  return response === 0;
 }
 
 function updateWindowTitle() {
@@ -126,11 +162,10 @@ function updateWindowTitle() {
   mainWindow.setTitle(`${documentState.isDirty ? '*' : ''}${fileName} - ${APP_TITLE}`);
 }
 
-/** 렌더러가 준비된 뒤에 열기 요청을 보낸다. 준비 전이면 보관했다가 전달한다. */
+/** 렌더러가 준비된 뒤에 열기 요청을 보낸다. 준비 전이면 보관했다가 순서대로 전달한다. */
 function openFileInRenderer(filePath) {
-  if (!mainWindow || !filePath) return;
   if (!isRendererReady) {
-    pendingOpenPath = filePath;
+    pendingOpenPaths.push(filePath);
     return;
   }
   mainWindow.webContents.send('open-file', filePath);
@@ -334,16 +369,12 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', async (_event, argv) => {
-    if (!mainWindow) return;
+    // 탭 시스템 지원: 기존 문서를 닫지 않고 새 탭으로 바로 전달
+    extractMarkdownPaths(argv).forEach(openFileInRenderer);
 
+    if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
-
-    const filePath = extractMarkdownPath(argv);
-    if (!filePath) return;
-
-    // 탭 시스템 지원: 기존 문서를 닫지 않고 새 탭으로 바로 전달
-    openFileInRenderer(filePath);
   });
 
   app.whenReady().then(() => {
@@ -352,10 +383,10 @@ if (!app.requestSingleInstanceLock()) {
       if (!isMarkdownPath(filePath)) {
         throw new Error('InvalidFileType');
       }
-      const content = readMarkdownFile(filePath);
+      const file = readMarkdownFile(filePath);
       // 읽은 파일은 자동으로 감시 시작
       startWatchingFile(filePath);
-      return content;
+      return file;
     });
 
     // 파일 감시 시작/중지 핸들러
@@ -376,7 +407,8 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     // 파일 저장. filePath 가 없으면 저장 대화상자를 띄운다.
-    ipcMain.handle('file:save', async (_event, { content, filePath }) => {
+    // expectedVersion 은 렌더러가 알고 있는 디스크 내용의 버전이다. 다르면 덮어쓸지 확인한다.
+    ipcMain.handle('file:save', async (_event, { content, filePath, expectedVersion, format }) => {
       let targetPath = filePath;
 
       if (!targetPath) {
@@ -395,10 +427,16 @@ if (!app.requestSingleInstanceLock()) {
         throw new Error('InvalidFileType');
       }
 
-      fs.writeFileSync(targetPath, content, 'utf-8');
-      selfSavedTimestamps.set(targetPath, Date.now());
+      const { eol, hasBom } = format || { eol: '\n', hasBom: false };
+      const data = Buffer.from((hasBom ? '\ufeff' : '') + content.replace(/\n/g, eol), 'utf-8');
+
+      if (filePath && !(await confirmOverwrite(targetPath, expectedVersion, data))) {
+        return { saved: false };
+      }
+
+      fs.writeFileSync(targetPath, data);
       startWatchingFile(targetPath);
-      return { saved: true, filePath: targetPath };
+      return { saved: true, filePath: targetPath, version: getVersion(data) };
     });
 
     // 렌더러가 알려주는 문서 상태를 창 제목에 반영한다.
@@ -411,11 +449,9 @@ if (!app.requestSingleInstanceLock()) {
     // 렌더러 준비 완료. 보관해 둔 열기 요청이 있으면 지금 전달한다.
     ipcMain.on('renderer:ready', () => {
       isRendererReady = true;
-      if (pendingOpenPath && mainWindow) {
-        const filePath = pendingOpenPath;
-        pendingOpenPath = null;
-        mainWindow.webContents.send('open-file', filePath);
-      }
+      const filePaths = pendingOpenPaths;
+      pendingOpenPaths = [];
+      filePaths.forEach(openFileInRenderer);
     });
 
     // 수정된 탭을 닫기 전 확인
@@ -438,7 +474,8 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
 
     // 연결 프로그램으로 실행된 경우. 렌더러 준비 전이면 큐에 보관된다.
-    openFileInRenderer(extractMarkdownPath(process.argv));
+    // 먼저 실행된 요청이 앞에 오도록, 그사이 도착한 다른 실행의 요청보다 앞에 둔다.
+    pendingOpenPaths.unshift(...extractMarkdownPaths(process.argv));
 
     app.on('activate', function () {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

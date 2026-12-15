@@ -25,7 +25,7 @@ class TabManager {
     this.createTab({ activate: true });
   }
 
-  createTab({ filePath = null, content = '', title = null, isDirty = false, activate = true } = {}) {
+  createTab({ filePath = null, content = '', version, format, title = null, isDirty = false, activate = true } = {}) {
     this.tabCounter++;
     const id = `tab-${Date.now()}-${this.tabCounter}`;
     const tabTitle = title || (filePath ? this.extractFileName(filePath) : '제목 없음');
@@ -35,6 +35,8 @@ class TabManager {
       filePath,
       title: tabTitle,
       content,
+      version, // 마지막으로 읽거나 저장한 디스크 내용의 식별값
+      format, // 원본의 줄바꿈과 BOM
       isDirty,
       scrollTop: 0,
       previewScrollTop: 0
@@ -149,9 +151,9 @@ class TabManager {
   /**
    * 파일 열기 처리 (드래그 앤 드롭 또는 탐색기 더블클릭)
    * @param {string} filePath 파일 경로
-   * @param {string} content 파일 내용
+   * @param {{content: string, version: string, format: Object}} file 읽은 파일
    */
-  openFile(filePath, content) {
+  openFile(filePath, file) {
     // 1. 이미 열려 있는 파일이면 해당 탭 활성화
     const normalizedTarget = (filePath || '').replace(/\\/g, '/').toLowerCase();
     const existingTab = this.tabs.find((t) => {
@@ -161,6 +163,8 @@ class TabManager {
 
     if (existingTab) {
       this.activateTab(existingTab.id);
+      // 다시 읽은 내용이 탭과 다르면 외부에서 수정된 것이다.
+      this.handleExternalChange(filePath, file);
       return existingTab;
     }
 
@@ -174,7 +178,7 @@ class TabManager {
       const singleTab = this.tabs[0];
       singleTab.filePath = filePath;
       singleTab.title = this.extractFileName(filePath);
-      singleTab.content = content;
+      Object.assign(singleTab, file);
       singleTab.isDirty = false;
       if (window.pbEditor && window.pbEditor.watchFile) {
         window.pbEditor.watchFile(filePath);
@@ -187,7 +191,7 @@ class TabManager {
     // 3. 그 외에는 항상 맨 우측에 새 탭 추가 후 즉시 활성화
     return this.createTab({
       filePath,
-      content,
+      ...file,
       title: this.extractFileName(filePath),
       isDirty: false,
       activate: true
@@ -196,7 +200,7 @@ class TabManager {
 
   /**
    * 마지막 세션의 탭을 한 번에 복원한다.
-   * @param {{filePath: string, content: string, scrollTop?: number, previewScrollTop?: number, isActive?: boolean}[]} files
+   * @param {{filePath: string, content: string, version: string, format: Object, scrollTop?: number, previewScrollTop?: number, isActive?: boolean}[]} files
    */
   restoreTabs(files) {
     if (files.length === 0) return;
@@ -210,7 +214,8 @@ class TabManager {
 
     let target = null;
     for (const file of files) {
-      const tab = this.createTab({ filePath: file.filePath, content: file.content, activate: false });
+      const { filePath, content, version, format } = file;
+      const tab = this.createTab({ filePath, content, version, format, activate: false });
       tab.scrollTop = file.scrollTop || 0;
       tab.previewScrollTop = file.previewScrollTop || 0;
       if (file.isActive || !target) target = tab;
@@ -221,26 +226,33 @@ class TabManager {
 
   /**
    * 외부 파일 변경 감지 처리
+   * @param {string} filePath
+   * @param {{content: string, version: string, format: Object}} file 디스크에서 다시 읽은 파일
    */
-  handleExternalChange(filePath, newContent) {
+  handleExternalChange(filePath, file) {
     const normalizedTarget = (filePath || '').replace(/\\/g, '/').toLowerCase();
     const targetTab = this.tabs.find((t) => {
       if (!t.filePath) return false;
       return t.filePath.replace(/\\/g, '/').toLowerCase() === normalizedTarget;
     });
 
-    if (!targetTab) return;
+    // 자체 저장이나 속성 변경처럼 내용이 그대로인 경우는 무시한다.
+    if (!targetTab || targetTab.version === file.version) return;
 
-    if (!targetTab.isDirty) {
-      // 로컬 미수정 상태: 사용자 개입 없이 즉시 실시간 갱신
-      targetTab.content = newContent;
-      if (targetTab.id === this.activeTabId && this.callbacks.onExternalReload) {
-        this.callbacks.onExternalReload(targetTab);
+    if (targetTab.isDirty && targetTab.content !== file.content) {
+      // 로컬 수정 중 상태: 충돌 방지 대화상자 표시.
+      // 사용자가 외부 수정을 알게 되었으므로, 편집을 유지해도 저장할 때 다시 묻지 않는다.
+      targetTab.version = file.version;
+      if (this.callbacks.onPromptReload) {
+        this.callbacks.onPromptReload(targetTab, file);
       }
     } else {
-      // 로컬 수정 중 상태: 충돌 방지 대화상자 표시
-      if (this.callbacks.onPromptReload) {
-        this.callbacks.onPromptReload(targetTab, newContent);
+      // 로컬 미수정 상태이거나 내용이 같음: 사용자 개입 없이 즉시 실시간 갱신
+      Object.assign(targetTab, file);
+      targetTab.isDirty = false;
+      this.render();
+      if (this.callbacks.onExternalReload) {
+        this.callbacks.onExternalReload(targetTab);
       }
     }
   }
